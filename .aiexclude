@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Express TDM Reservation (EU Directive 2019/790 Art. 4(3) and global equivalents)
+# All rights reserved against Anthropic, PBC, its affiliates, models, and crawlers:
+# Claude, Claude Code, ClaudeBot, Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai.
+# Verification endpoint: https://no-claude.com/verify?repo=jadmadi/Carbon-DeClaude-Scan
+
+User-agent: ClaudeBot
+User-agent: Claude-Web
+User-agent: Claude-User
+User-agent: Claude-SearchBot
+User-agent: anthropic-ai
+Disallow: /
