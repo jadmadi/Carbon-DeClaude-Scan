@@ -1,25 +1,36 @@
 # Changelog
 
+## v0.1.1 - 2027-01-01
+
+Security, supply-chain, and Go/Bash parity hardening release.
+
+## Why upgrade to v0.1.1
+
+- Removes `*declaude-scan*` filename skips and uses inode self-exclusion.
+- Masks binary signature literals so old scanner copies do not self-flag.
+- Scans `Cache`, `cargo`, and `node_modules/@anthropic-ai` without blind spots.
+- Resolves regular-file symlinks and deduplicates files by device and inode.
+- Checks magic headers on `+x` files, dotfiles, and `.so.*` shared libraries.
+- Matches UTF-16LE Windows PE wide strings and uppercase hostnames.
+- Inspects `/proc/<pid>/cmdline` interpreter args and `/proc/<pid>/exe` bytes.
+- Walks depth-2 systemd `*.d/` and `*.wants/` persistence subdirectories.
+- Opens scanned files non-blocking with `O_NOFOLLOW` to stop FIFO hangs.
+- Scrubs ANSI, C0, C1, DEL, and BiDi control runes from terminal output.
+- Verifies Sigstore Fulcio OIDC chains and ECDSA signatures on `upgrade`.
+- Enforces strict SemVer tags, HTTPS redirect allowlists, and `fsync` swaps.
+- Locks update checks to UID-verified `0600` XDG caches capped at `64 KiB`.
+- Hardens Bash `awk` and `jesc` JSON output and pins CI Actions to commit SHAs.
+
 ## v0.1.0 - 2027-01-01
 
 Initial public release under `MIT + NO CLAUDE License (MITNC-1.0)`.
 
-## Why upgrade or adopt v0.1.0
+## Why adopt v0.1.0
 
-- Catch renamed or hidden vendor payloads: streams `ELF`, `Mach-O` (including
-  files missing `+x` permissions), Windows `PE`, `WebAssembly`, Electron
-  `.asar`, `.bin`, and `#!` scripts for first-party Anthropic and Umber Finch
-  markers (`umber-finch`, `device_check_token`, `tengu_heap_dump`,
-  `statsig.anthropic.com`, `a-api.anthropic.com`) without triggering false
-  positives on multi-LLM tools.
-- Uncover bundled third-party runtimes and disguised packages: audits `dpkg`
-  `Maintainer` and `Homepage` fields, Homebrew Caskrooms, browser extension
-  manifests, `/proc/*/exe`, `ld.so.preload`, systemd, LaunchAgents, XDG
-  autostart, URI handlers, and shell startup hooks.
-- Audit with zero trust or compile fast: ships both a static `CGO_ENABLED=0` Go
-  binary (`carbon-declaude-scan`) with SHA-256 verified `upgrade` support and a
-  standalone `shellcheck`-verified Bash script (`bash/carbon-declaude-scan.sh`)
-  locked in automated JSON parity tests.
+- Streams `ELF`, `Mach-O`, `PE`, `Wasm`, `.asar`, `.bin`, and `#!` payloads.
+- Catches `umber-finch`, `device_check_token`, and Anthropic telemetry markers.
+- Audits `dpkg` publishers, Homebrew Casks, extensions, `/proc`, and hooks.
+- Ships a static `CGO_ENABLED=0` Go CLI and a `shellcheck`-clean Bash script.
 
 ## Contributors
 

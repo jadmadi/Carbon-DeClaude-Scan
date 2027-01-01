@@ -6,23 +6,50 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   release:
     name: Test, Build, Sign, and Publish Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate SemVer tag, main ancestry, and version parity
+        run: |
+          set -euo pipefail
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'error: tag %s must match strict SemVer vMAJOR.MINOR.PATCH\n' "${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          if ! git show-ref --verify --quiet refs/remotes/origin/main; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            printf 'error: tagged commit %s is not an ancestor of origin/main\n' "$(git rev-parse HEAD)" >&2
+            exit 1
+          fi
+          EXPECTED_VER="${GITHUB_REF_NAME#v}"
+          BASH_VER="$(awk -F'"' '/^readonly APP_VERSION=/ {print $2; exit}' bash/carbon-declaude-scan.sh)"
+          GO_VER="$(awk -F'"' '/Version[[:space:]]*=[[:space:]]*"/ {print $2; exit}' internal/version/version.go)"
+          if [[ "${BASH_VER}" != "${EXPECTED_VER}" || "${GO_VER}" != "${EXPECTED_VER}" ]]; then
+            printf 'error: tag version %s mismatches Bash APP_VERSION (%s) or Go Version (%s)\n' \
+              "${EXPECTED_VER}" "${BASH_VER}" "${GO_VER}" >&2
+            exit 1
+          fi
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.23'
+          go-version: 'stable'
+          check-latest: true
 
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
@@ -60,7 +87,7 @@ jobs:
           cat dist/checksums.txt
 
       - name: Install cosign and sign checksums.txt
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           cosign-release: 'v2.4.1'
 
@@ -94,7 +121,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           cosign-release: 'v2.4.1'
 
@@ -102,6 +129,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           mkdir -p verify-dist
           gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --dir verify-dist
           cd verify-dist
@@ -109,7 +137,7 @@ jobs:
           cosign verify-blob \
             --certificate checksums.txt.pem \
             --signature checksums.txt.sig \
-            --certificate-identity-regexp "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/.*" \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/${GITHUB_REF_NAME}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             checksums.txt
           chmod +x carbon-declaude-scan-linux-amd64 carbon-declaude-scan.sh

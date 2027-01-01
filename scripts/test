@@ -6,10 +6,12 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
-WORK_TMP="$(mktemp -d)"
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/carbon-declaude-test.XXXXXXXXXX")"
 # shellcheck disable=SC2317,SC2329
 cleanup() {
-  rm -rf "${WORK_TMP}"
+  if [[ -n "${WORK_TMP:-}" && ! -L "${WORK_TMP}" && -d "${WORK_TMP}" ]]; then
+    rm -rf -- "${WORK_TMP}"
+  fi
 }
 trap cleanup EXIT
 

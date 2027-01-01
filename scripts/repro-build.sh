@@ -6,10 +6,12 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
-WORK_TMP="$(mktemp -d)"
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/carbon-declaude-repro.XXXXXXXXXX")"
 # shellcheck disable=SC2317,SC2329
 cleanup() {
-  rm -rf "${WORK_TMP}"
+  if [[ -n "${WORK_TMP:-}" && ! -L "${WORK_TMP}" && -d "${WORK_TMP}" ]]; then
+    rm -rf -- "${WORK_TMP}"
+  fi
 }
 trap cleanup EXIT
 
@@ -19,7 +21,7 @@ mkdir -p "${GOCACHE}"
 
 VER_PKG="github.com/jadmadi/Carbon-DeClaude-Scan/internal/version"
 FIXED_DATE="2027-01-01T00:00:00Z"
-LDFLAGS="-s -w -X ${VER_PKG}.Version=0.1.0 -X ${VER_PKG}.Commit=repro -X ${VER_PKG}.Date=${FIXED_DATE}"
+LDFLAGS="-s -w -X ${VER_PKG}.Version=0.1.1 -X ${VER_PKG}.Commit=repro -X ${VER_PKG}.Date=${FIXED_DATE}"
 
 build_once() {
   local out="$1"
