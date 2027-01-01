@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Repository test gate: isolated Go race tests + Bash fixture suite + Go/Bash JSON parity check.
+
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}"
+
+WORK_TMP="$(mktemp -d)"
+cleanup() {
+  rm -rf "${WORK_TMP}"
+}
+trap cleanup EXIT
+
+export GOCACHE="${WORK_TMP}/gocache"
+export GOTMPDIR="${WORK_TMP}"
+mkdir -p "${GOCACHE}"
+
+printf '==> Running Go unit tests with race detector...\n'
+go test -v -race ./...
+
+printf '==> Building static Go binary for cross-edition parity check...\n'
+GO_BIN="${WORK_TMP}/carbon-declaude-scan"
+CGO_ENABLED=0 go build -trimpath -o "${GO_BIN}" ./cmd/carbon-declaude-scan
+
+printf '==> Running Bash fixture tests and Go/Bash JSON parity assertion...\n'
+GO_SCAN_BIN="${GO_BIN}" bash ./bash/carbon-declaude-scan_test.sh
+
+printf '==> All Go and Bash tests passed.\n'

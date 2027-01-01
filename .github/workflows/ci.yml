@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Lint, Go Race Tests, and Bash Parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Make scripts executable
+        run: chmod +x scripts/lint scripts/test scripts/repro-build.sh bash/carbon-declaude-scan.sh bash/carbon-declaude-scan_test.sh
+
+      - name: Run lint gate
+        run: ./scripts/lint
+
+      - name: Run Go race tests and Bash JSON parity gate
+        run: ./scripts/test
+
+      - name: Verify reproducible Linux build
+        run: ./scripts/repro-build.sh
+
+  macos-parity:
+    name: macOS Go and Bash Parity
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Run Go race tests and Bash JSON parity gate on macOS
+        run: |
+          chmod +x scripts/test bash/carbon-declaude-scan.sh bash/carbon-declaude-scan_test.sh
+          ./scripts/test
+
+  cross-compile:
+    name: Static Cross-Compile Matrix
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath ./cmd/carbon-declaude-scan

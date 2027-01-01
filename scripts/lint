@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Repository lint gate: gofmt, go vet, gopls semantic diagnostics, bash -n, and shellcheck.
+
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}"
+
+WORK_TMP="$(mktemp -d)"
+cleanup() {
+  rm -rf "${WORK_TMP}"
+}
+trap cleanup EXIT
+
+export GOCACHE="${WORK_TMP}/gocache"
+export GOTMPDIR="${WORK_TMP}"
+mkdir -p "${GOCACHE}"
+
+printf '==> Checking gofmt formatting...\n'
+DIFF="$(gofmt -l .)"
+if [[ -n "${DIFF}" ]]; then
+  printf 'Files needing gofmt:\n%s\n' "${DIFF}" >&2
+  exit 1
+fi
+
+printf '==> Running go vet...\n'
+go vet ./...
+
+if command -v gopls >/dev/null 2>&1; then
+  printf '==> Running gopls semantic check on all Go files...\n'
+  mapfile -t GO_FILES < <(find . -name '*.go' -not -path './.cache/*' -type f | sort)
+  if [[ "${#GO_FILES[@]}" -gt 0 ]]; then
+    GOPLS_OUT="$(gopls check "${GO_FILES[@]}")"
+    if [[ -n "${GOPLS_OUT}" ]]; then
+      printf 'gopls reported diagnostics:\n%s\n' "${GOPLS_OUT}" >&2
+      exit 1
+    fi
+  fi
+fi
+
+if command -v golangci-lint >/dev/null 2>&1; then
+  printf '==> Running golangci-lint...\n'
+  golangci-lint run ./...
+fi
+
+printf '==> Checking Bash syntax (bash -n)...\n'
+SH_TARGETS=(
+  bash/carbon-declaude-scan.sh
+  bash/carbon-declaude-scan_test.sh
+  scripts/lint
+  scripts/test
+  scripts/repro-build.sh
+)
+for shf in "${SH_TARGETS[@]}"; do
+  bash -n "${shf}"
+done
+
+if command -v shellcheck >/dev/null 2>&1; then
+  printf '==> Running shellcheck...\n'
+  shellcheck "${SH_TARGETS[@]}"
+fi
+
+printf '==> All lint checks passed.\n'
