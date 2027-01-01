@@ -25,11 +25,11 @@ after sign-in via a `device_check_token` challenge.
 From first principles, standard cleanup habits rely on three untested
 assumptions that fail in modern developer environments:
 
-| Inherited assumption              | Physical reality on disk                 |
-| --------------------------------- | ---------------------------------------- |
-| Vendor files use the vendor name  | Payloads use codenames (umber-finch.bin) |
-| Purging the GUI removes the CLI   | Native CLIs self-update in user home     |
-| Only direct installs hold binaries| Wrappers bundle private Claude runtimes  |
+| Inherited assumption               | Physical reality on disk               |
+| ---------------------------------- | -------------------------------------- |
+| Vendor files use the vendor name   | Payloads use codenames like finch.bin  |
+| Purging the GUI removes the CLI    | Native CLIs self-update in user home   |
+| Only direct installs hold binaries | Wrappers bundle private Claude copies  |
 
 To verify a clean host, a scanner must ignore filenames and inspect what can
 execute, what starts automatically, who signed or maintained installed
@@ -46,14 +46,14 @@ When I built and ran `Carbon-DeClaude-Scan` across the full filesystem
 (`828,563` files, `3,290` binaries, `3,040` `dpkg` entries, and `285` active
 PIDs), the scan proved two things at once:
 
-| Audit layer           | Result  | Observed receipt on Debian 13 host       |
-| --------------------- | ------- | ---------------------------------------- |
-| Umber Finch implants  | clean   | 0 hits across 3,290 ELF/Wasm/ASAR files  |
-| Processes & preload   | clean   | 0 PIDs, systemd units, cron, or preload  |
-| Disguised packages    | clean   | 0 Anthropic Maintainer/Homepage records  |
-| Native CLI binary     | found   | 396 MB binary + claude-cli URI handler   |
-| Bundled 3P runtime    | found   | 312 MB claude 2.1.358 inside wrapper dir |
-| Shell & .deb leftovers| found   | 486 MB cached .debs + .zshrc source hook |
+| Audit layer            | Result | Observed receipt on Debian 13 host       |
+| ---------------------- | ------ | ---------------------------------------- |
+| Umber Finch implants   | clean  | 0 hits across 3,290 ELF/Wasm/ASAR files  |
+| Processes & preload    | clean  | 0 PIDs, systemd units, cron, or preload  |
+| Disguised packages     | clean  | 0 Anthropic Maintainer/Homepage records  |
+| Native CLI binary      | found  | 396 MB binary + claude-cli URI handler   |
+| Bundled 3P runtime     | found  | 312 MB claude 2.1.358 inside wrapper dir |
+| Shell & .deb leftovers | found  | 486 MB cached .debs + .zshrc source hook |
 
 Without content-based binary scanning and persistence checks:
 
@@ -73,13 +73,13 @@ Without content-based binary scanning and persistence checks:
    (`bash/carbon-declaude-scan.sh`) that any engineer can read end to end in
    two minutes before running.
 2. Both editions run against the same hermetic test fixture in `./scripts/test`
-   and must emit identical finding paths before any change merges.
+   and must emit identical JSON findings before any change merges.
 3. Sharing concrete receipts and detection rules prevents both panic and false
    comfort: you can separate harmless multi-LLM tools that merely support
    `api.anthropic.com/v1` as an optional API URL from actual first-party
    Anthropic binaries and `umber-finch` artifacts.
 4. Licensing under `MITNC-1.0` keeps the code free for the public developer
-   community while enforcing legal and machine-readable (`EU 2019/790 Art. 4(3)`)
+   community while enforcing legal and machine-readable (`EU 2019/790`)
    opt-out boundaries against `Anthropic, PBC`.
 
 ## Evidence limits and strongest objection
@@ -97,12 +97,22 @@ closes that gap.
 
 ## Quick start (inspect first, run offline)
 
-Run the standalone Bash edition (Linux and macOS, zero compilation):
+Run the standalone Bash edition (Linux and macOS, zero compilation). Verify
+the keyless Sigstore certificate with `cosign` when installed, and check the
+exact `carbon-declaude-scan.sh` SHA-256 line (`shasum -a 256 -c -` on macOS):
 
 ```bash
 curl -fsSLO https://github.com/jadmadi/Carbon-DeClaude-Scan/releases/latest/download/carbon-declaude-scan.sh
 curl -fsSLO https://github.com/jadmadi/Carbon-DeClaude-Scan/releases/latest/download/checksums.txt
-sha256sum -c checksums.txt --ignore-missing
+curl -fsSLO https://github.com/jadmadi/Carbon-DeClaude-Scan/releases/latest/download/checksums.txt.sig
+curl -fsSLO https://github.com/jadmadi/Carbon-DeClaude-Scan/releases/latest/download/checksums.txt.pem
+cosign verify-blob \
+  --certificate checksums.txt.pem \
+  --signature checksums.txt.sig \
+  --certificate-identity-regexp '^https://github\.com/jadmadi/Carbon-DeClaude-Scan/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+grep '  carbon-declaude-scan\.sh$' checksums.txt | sha256sum -c -
 less carbon-declaude-scan.sh
 bash ./carbon-declaude-scan.sh
 ```
@@ -139,8 +149,9 @@ audit flags and return the same exit codes:
 | `--include-sdk-refs` | Include 3P tools referencing api.anthropic.com/v1  |
 | `--home <dir>`       | Override target user home directory                |
 | `--fixture-root <d>` | Audit an isolated mounted rootfs or test directory |
+| `--timeout <dur>`    | Bound maximum scan duration (default `3m0s`)       |
 | `--version`          | Print version, capabilities, and credits           |
-| `upgrade` (Go CLI)   | Verify `checksums.txt` SHA-256 and self-upgrade    |
+| `upgrade` (Go CLI)   | Verify Fulcio signature and SHA-256, then upgrade  |
 
 Exit codes:
 

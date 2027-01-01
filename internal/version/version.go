@@ -4,8 +4,8 @@ package version
 import "fmt"
 
 var (
-	// Version is the semantic version injected at build time or defaulted to 0.1.0.
-	Version = "0.1.0"
+	// Version is the semantic version injected at build time or defaulted to 0.1.1.
+	Version = "0.1.1"
 	// Commit is the git commit hash injected via -ldflags.
 	Commit = "dev"
 	// Date is the UTC RFC3339 build timestamp injected via -ldflags.

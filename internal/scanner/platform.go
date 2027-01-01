@@ -22,6 +22,31 @@ type Config struct {
 	Workers         int
 }
 
+// windowsAppDataDirs derives Windows Local and Roaming AppData directories.
+// Ambient LOCALAPPDATA and APPDATA environment variables are honored only when
+// homeDir matches the invoking user's own home directory, preventing cross-user
+// --home overrides from leaking the operator's profile (CDS-024).
+func windowsAppDataDirs(homeDir string) (string, string) {
+	useAmbientEnv := false
+	if homeDir != "" {
+		if defaultHome, err := os.UserHomeDir(); err == nil && defaultHome != "" {
+			useAmbientEnv = filepath.Clean(homeDir) == filepath.Clean(defaultHome)
+		}
+	}
+	var localAppData, roamingAppData string
+	if useAmbientEnv {
+		localAppData = os.Getenv("LOCALAPPDATA")
+		roamingAppData = os.Getenv("APPDATA")
+	}
+	if localAppData == "" {
+		localAppData = filepath.Join(homeDir, "AppData", "Local")
+	}
+	if roamingAppData == "" {
+		roamingAppData = filepath.Join(homeDir, "AppData", "Roaming")
+	}
+	return localAppData, roamingAppData
+}
+
 // DefaultConfig returns host-appropriate forensic paths for Linux, macOS, or Windows,
 // or roots everything hermetically inside fixtureRoot when provided.
 func DefaultConfig(homeDir string, fixtureRoot string) Config {
@@ -69,6 +94,7 @@ func DefaultConfig(homeDir string, fixtureRoot string) Config {
 				filepath.Join(homeDir, "Applications"),
 				filepath.Join(fixtureRoot, "usr", "local"),
 				filepath.Join(fixtureRoot, "opt"),
+				filepath.Join(fixtureRoot, "opt", "homebrew", "Cellar"),
 			},
 			BrowserDirs: []string{
 				filepath.Join(homeDir, ".config", "google-chrome"),
@@ -109,7 +135,9 @@ func DefaultConfig(homeDir string, fixtureRoot string) Config {
 				filepath.Join(homeDir, ".cache"),
 				filepath.Join(homeDir, "Library", "Application Support", "Claude"),
 				"/usr/local/bin",
+				"/usr/local/Cellar",
 				"/opt/homebrew/bin",
+				"/opt/homebrew/Cellar",
 			},
 			BrowserDirs: []string{
 				filepath.Join(homeDir, "Library", "Application Support", "Google", "Chrome"),
@@ -121,14 +149,7 @@ func DefaultConfig(homeDir string, fixtureRoot string) Config {
 			Workers:        workers,
 		}
 	case "windows":
-		localAppData := os.Getenv("LOCALAPPDATA")
-		if localAppData == "" {
-			localAppData = filepath.Join(homeDir, "AppData", "Local")
-		}
-		roamingAppData := os.Getenv("APPDATA")
-		if roamingAppData == "" {
-			roamingAppData = filepath.Join(homeDir, "AppData", "Roaming")
-		}
+		localAppData, roamingAppData := windowsAppDataDirs(homeDir)
 		return Config{
 			HomeDir:  homeDir,
 			ProcRoot: "",
@@ -247,14 +268,7 @@ func platformResiduals(homeDir string) []residualTarget {
 		{path: filepath.Join(homeDir, "Library", "Preferences", "com.anthropic.claudefordesktop.plist"), severity: SeverityLow, reason: "macOS Claude Desktop preferences plist"},
 	}
 	if runtime.GOOS == "windows" {
-		localAppData := os.Getenv("LOCALAPPDATA")
-		if localAppData == "" {
-			localAppData = filepath.Join(homeDir, "AppData", "Local")
-		}
-		roamingAppData := os.Getenv("APPDATA")
-		if roamingAppData == "" {
-			roamingAppData = filepath.Join(homeDir, "AppData", "Roaming")
-		}
+		localAppData, roamingAppData := windowsAppDataDirs(homeDir)
 		targets = append(targets,
 			residualTarget{path: filepath.Join(localAppData, "AnthropicClaude"), severity: SeverityHigh, reason: "Windows Claude Desktop installation directory"},
 			residualTarget{path: filepath.Join(roamingAppData, "Claude"), severity: SeverityMedium, reason: "Windows Claude Desktop roaming profile"},

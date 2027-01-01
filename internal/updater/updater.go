@@ -1,22 +1,25 @@
-// Package updater implements a 24-hour cached release check and SHA-256 verified binary upgrade.
+// Package updater implements a 24-hour cached release check and Sigstore-verified binary upgrade.
 package updater
 
 import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -30,6 +33,12 @@ const (
 	maxBinaryBytes = 64 * 1024 * 1024
 	// maxChecksumsBytes caps checksums.txt at 1 MiB.
 	maxChecksumsBytes = 1 * 1024 * 1024
+	// maxSigBytes caps checksums.txt.sig at 16 KiB.
+	maxSigBytes = 16 * 1024
+	// maxCertBytes caps checksums.txt.pem at 64 KiB.
+	maxCertBytes = 64 * 1024
+	// maxCacheBytes caps local update_check.json reads at 64 KiB.
+	maxCacheBytes = 64 * 1024
 )
 
 // State stores the cached update check timestamp and release metadata.
@@ -49,7 +58,7 @@ type Notice struct {
 	UpgradeCommand string
 }
 
-// Options configures endpoints and local state paths (overridable in tests).
+// Options configures endpoints, trust roots, and local state paths (overridable in tests).
 type Options struct {
 	Repo          string
 	APIBaseURL    string
@@ -57,17 +66,19 @@ type Options struct {
 	CacheFilePath string
 	Now           func() time.Time
 	HTTPClient    *http.Client
+	FulcioRoots   *x509.CertPool
 }
 
-// DefaultCachePath resolves an XDG-compliant cache path with mode 0600 files.
+// DefaultCachePath resolves a private XDG-compliant cache path, returning empty
+// when neither an absolute XDG_CACHE_HOME nor an absolute user home directory exists.
 func DefaultCachePath() string {
-	if dir := os.Getenv("XDG_CACHE_HOME"); dir != "" {
+	if dir := os.Getenv("XDG_CACHE_HOME"); dir != "" && filepath.IsAbs(dir) {
 		return filepath.Join(dir, "carbon-declaude-scan", "update_check.json")
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && filepath.IsAbs(home) {
 		return filepath.Join(home, ".cache", "carbon-declaude-scan", "update_check.json")
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("carbon-declaude-scan-%d-update.json", os.Getuid()))
+	return ""
 }
 
 func withDefaults(opts Options) Options {
@@ -86,18 +97,104 @@ func withDefaults(opts Options) Options {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: CheckTimeout}
-	}
+	opts.HTTPClient = secureHTTPClient(opts.HTTPClient, CheckTimeout, opts)
 	return opts
 }
 
-// LoadState reads cached check state from disk.
+func secureHTTPClient(base *http.Client, minTimeout time.Duration, opts Options) *http.Client {
+	var cloned http.Client
+	var callerRedirect func(req *http.Request, via []*http.Request) error
+	if base != nil {
+		cloned = *base
+		callerRedirect = base.CheckRedirect
+	}
+	if cloned.Timeout < minTimeout {
+		cloned.Timeout = minTimeout
+	}
+
+	apiHost, apiScheme := parseEndpointHostScheme(opts.APIBaseURL)
+	dlHost, dlScheme := parseEndpointHostScheme(opts.DownloadBase)
+
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("refusing HTTPS to HTTP redirect downgrade")
+		}
+
+		targetHost := strings.ToLower(req.URL.Host)
+		targetHostname := strings.ToLower(req.URL.Hostname())
+		targetPort := req.URL.Port()
+		scheme := strings.ToLower(req.URL.Scheme)
+
+		allowedCustomHTTP := scheme == "http" &&
+			((apiHost != "" && apiScheme == "http" && targetHost == apiHost) ||
+				(dlHost != "" && dlScheme == "http" && targetHost == dlHost))
+
+		if scheme != "https" && !allowedCustomHTTP {
+			return fmt.Errorf("refusing redirect to non-HTTPS scheme %q", req.URL.Scheme)
+		}
+
+		allowedHost := (apiHost != "" && targetHost == apiHost) ||
+			(dlHost != "" && targetHost == dlHost) ||
+			(scheme == "https" && (targetPort == "" || targetPort == "443") && isAllowedGitHubHost(targetHostname))
+
+		if !allowedHost {
+			return fmt.Errorf("refusing redirect to untrusted host %q", req.URL.Host)
+		}
+
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+		}
+		if callerRedirect != nil {
+			return callerRedirect(req, via)
+		}
+		return nil
+	}
+	return &cloned
+}
+
+func parseEndpointHostScheme(rawURL string) (string, string) {
+	if rawURL == "" {
+		return "", ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return "", ""
+	}
+	return strings.ToLower(u.Host), strings.ToLower(u.Scheme)
+}
+
+func isAllowedGitHubHost(hostname string) bool {
+	switch hostname {
+	case "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return true
+	default:
+		return false
+	}
+}
+
+// LoadState safely reads bounded, UID-verified cached check state from disk.
 func LoadState(path string) (State, error) {
-	raw, err := os.ReadFile(path)
+	if path == "" {
+		return State{}, errors.New("update cache path unavailable")
+	}
+	f, err := openSafeCacheFile(path)
+	if err != nil {
+		return State{}, fmt.Errorf("open update cache: %w", err)
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxCacheBytes+1))
 	if err != nil {
 		return State{}, fmt.Errorf("read update cache: %w", err)
 	}
+	if len(raw) > maxCacheBytes {
+		return State{}, fmt.Errorf("update cache exceeds %d byte limit", maxCacheBytes)
+	}
+
 	var st State
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return State{}, fmt.Errorf("decode update cache: %w", err)
@@ -105,8 +202,14 @@ func LoadState(path string) (State, error) {
 	return st, nil
 }
 
-// SaveState atomically persists check state with mode 0600.
+// SaveState atomically persists check state with mode 0600, skipping disk writes when path is empty.
 func SaveState(path string, st State) error {
+	if path == "" {
+		return nil
+	}
+	if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("refusing to overwrite symlinked update cache")
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir cache dir: %w", err)
@@ -130,6 +233,10 @@ func SaveState(path string, st State) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp cache file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp cache file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp cache file: %w", err)
 	}
@@ -146,7 +253,7 @@ func CheckDaily(ctx context.Context, currentVersion string, opts Options) (*Noti
 	now := opts.Now()
 
 	st, err := LoadState(opts.CacheFilePath)
-	if err != nil || now.Sub(st.LastChecked) >= DefaultTTL {
+	if err != nil || st.LastChecked.IsZero() || st.LastChecked.After(now) || now.Sub(st.LastChecked) >= DefaultTTL {
 		fetched, fetchErr := fetchLatestRelease(ctx, opts)
 		if fetchErr != nil {
 			return nil, fetchErr
@@ -158,11 +265,14 @@ func CheckDaily(ctx context.Context, currentVersion string, opts Options) (*Noti
 	if !IsNewer(currentVersion, st.LatestVersion) {
 		return nil, nil
 	}
+	curBare := cleanVer(currentVersion)
+	latBare := cleanVer(st.LatestVersion)
+	relURL := sanitizeReleaseURL(st.ReleaseURL, opts.Repo, latBare)
 	return &Notice{
-		CurrentVersion: cleanVer(currentVersion),
-		LatestVersion:  cleanVer(st.LatestVersion),
-		ReleaseURL:     st.ReleaseURL,
-		Highlights:     st.Highlights,
+		CurrentVersion: curBare,
+		LatestVersion:  latBare,
+		ReleaseURL:     relURL,
+		Highlights:     sanitizeTerminalText(st.Highlights),
 		UpgradeCommand: "carbon-declaude-scan upgrade",
 	}, nil
 }
@@ -177,8 +287,8 @@ func fetchLatestRelease(ctx context.Context, opts Options) (State, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, CheckTimeout)
 	defer cancel()
 
-	url := fmt.Sprintf("%s/repos/%s/releases/latest", strings.TrimRight(opts.APIBaseURL, "/"), opts.Repo)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	apiURL := fmt.Sprintf("%s/repos/%s/releases/latest", strings.TrimRight(opts.APIBaseURL, "/"), opts.Repo)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return State{}, fmt.Errorf("build release request: %w", err)
 	}
@@ -203,26 +313,73 @@ func fetchLatestRelease(ctx context.Context, opts Options) (State, error) {
 
 	return State{
 		LastChecked:   opts.Now(),
-		LatestVersion: payload.TagName,
-		ReleaseURL:    payload.HTMLURL,
+		LatestVersion: sanitizeTerminalText(strings.TrimSpace(payload.TagName)),
+		ReleaseURL:    sanitizeTerminalText(strings.TrimSpace(payload.HTMLURL)),
 		Highlights:    summarizeReleaseBody(payload.Body),
 	}, nil
 }
 
 func summarizeReleaseBody(body string) string {
 	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimRight(line, "\r")
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		trimmed = strings.TrimPrefix(trimmed, "- ")
 		trimmed = strings.TrimPrefix(trimmed, "* ")
-		if len(trimmed) > 140 {
-			return trimmed[:137] + "..."
+		clean := strings.TrimSpace(sanitizeTerminalText(trimmed))
+		if clean == "" {
+			continue
 		}
-		return trimmed
+		if len(clean) > 140 {
+			cut := 137
+			for cut > 0 && !utf8.RuneStart(clean[cut]) {
+				cut--
+			}
+			return clean[:cut] + "..."
+		}
+		return clean
 	}
 	return "Faster signature scanning and updated Anthropic/Claude forensic markers."
+}
+
+func sanitizeReleaseURL(rawURL string, repo string, bareVersion string) string {
+	clean := strings.TrimSpace(sanitizeTerminalText(rawURL))
+	if strings.HasPrefix(clean, "https://") || strings.HasPrefix(clean, "http://") {
+		return clean
+	}
+	if isValidRepoSlug(repo) && bareVersion != "" {
+		return fmt.Sprintf("https://github.com/%s/releases/tag/v%s", repo, bareVersion)
+	}
+	return ""
+}
+
+// sanitizeTerminalText scrubs C0 (<0x20), DEL (0x7f), C1 (U+0080..0x9F),
+// invalid UTF-8 bytes, and Unicode BiDi control runes to prevent terminal injection.
+func sanitizeTerminalText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		i += width
+		if (r == utf8.RuneError && width == 1) || isUnsafeTerminalRune(r) {
+			b.WriteByte('?')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func isUnsafeTerminalRune(r rune) bool {
+	if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		return true
+	}
+	if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		return true
+	}
+	return r == 0x200e || r == 0x200f || r == 0x061c
 }
 
 // AssetName returns the deterministic release binary asset filename for goos/goarch.
@@ -243,18 +400,20 @@ func AssetName(goos string, goarch string) (string, error) {
 	}
 }
 
-// SelfUpgrade downloads the latest release binary, verifies its SHA-256 checksum
-// against checksums.txt, and atomically replaces targetPath.
+// SelfUpgrade downloads the latest release binary, authenticates checksums.txt via
+// Sigstore Fulcio keyless signature verification, verifies the binary SHA-256 digest,
+// and atomically replaces targetPath inside a validated parent directory.
 func SelfUpgrade(ctx context.Context, currentVersion string, targetPath string, opts Options) (string, error) {
 	opts = withDefaults(opts)
+	if !isValidRepoSlug(opts.Repo) {
+		return "", fmt.Errorf("invalid repository slug %q", opts.Repo)
+	}
+
 	upCtx, cancel := context.WithTimeout(ctx, UpgradeTimeout)
 	defer cancel()
 
-	client := opts.HTTPClient
-	if client.Timeout < UpgradeTimeout {
-		client = &http.Client{Timeout: UpgradeTimeout}
-		opts.HTTPClient = client
-	}
+	client := secureHTTPClient(opts.HTTPClient, UpgradeTimeout, opts)
+	opts.HTTPClient = client
 
 	st, err := fetchLatestRelease(upCtx, opts)
 	if err != nil {
@@ -262,7 +421,14 @@ func SelfUpgrade(ctx context.Context, currentVersion string, targetPath string, 
 	}
 	_ = SaveState(opts.CacheFilePath, st)
 
-	if !IsNewer(currentVersion, st.LatestVersion) {
+	maj, min, pat, ok := parseTriplet(st.LatestVersion)
+	if !ok {
+		return "", fmt.Errorf("invalid release tag %q", st.LatestVersion)
+	}
+	canonicalVer := fmt.Sprintf("%d.%d.%d", maj, min, pat)
+	canonicalTag := fmt.Sprintf("v%d.%d.%d", maj, min, pat)
+
+	if !IsNewer(currentVersion, canonicalTag) {
 		return "", nil
 	}
 
@@ -271,16 +437,24 @@ func SelfUpgrade(ctx context.Context, currentVersion string, targetPath string, 
 		return "", err
 	}
 
-	tag := st.LatestVersion
-	if !strings.HasPrefix(tag, "v") {
-		tag = "v" + tag
-	}
-	baseURL := fmt.Sprintf("%s/%s/releases/download/%s", strings.TrimRight(opts.DownloadBase, "/"), opts.Repo, tag)
+	baseURL := fmt.Sprintf("%s/%s/releases/download/%s", strings.TrimRight(opts.DownloadBase, "/"), opts.Repo, canonicalTag)
 
 	checksumsRaw, err := downloadBytes(upCtx, client, baseURL+"/checksums.txt", maxChecksumsBytes)
 	if err != nil {
 		return "", fmt.Errorf("download checksums.txt: %w", err)
 	}
+	sigRaw, err := downloadBytes(upCtx, client, baseURL+"/checksums.txt.sig", maxSigBytes)
+	if err != nil {
+		return "", fmt.Errorf("download checksums.txt.sig: %w", err)
+	}
+	certRaw, err := downloadBytes(upCtx, client, baseURL+"/checksums.txt.pem", maxCertBytes)
+	if err != nil {
+		return "", fmt.Errorf("download checksums.txt.pem: %w", err)
+	}
+	if err := verifyChecksumsSignature(checksumsRaw, sigRaw, certRaw, opts.Repo, canonicalTag, opts.FulcioRoots); err != nil {
+		return "", fmt.Errorf("verify checksums.txt signature: %w", err)
+	}
+
 	expectedHash, err := lookupChecksum(string(checksumsRaw), asset)
 	if err != nil {
 		return "", err
@@ -302,11 +476,10 @@ func SelfUpgrade(ctx context.Context, currentVersion string, targetPath string, 
 			return "", fmt.Errorf("locate current executable: %w", exeErr)
 		}
 		resolved, symErr := filepath.EvalSymlinks(exe)
-		if symErr == nil && resolved != "" {
-			targetPath = resolved
-		} else {
-			targetPath = exe
+		if symErr != nil || resolved == "" {
+			return "", fmt.Errorf("resolve executable symlink: %w", symErr)
 		}
+		targetPath = resolved
 	}
 
 	info, err := os.Lstat(targetPath)
@@ -316,8 +489,19 @@ func SelfUpgrade(ctx context.Context, currentVersion string, targetPath string, 
 	if info.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("refusing to overwrite unverified symlink target")
 	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("refusing to overwrite non-regular target file")
+	}
 
 	dir := filepath.Dir(targetPath)
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		return "", fmt.Errorf("stat parent directory %s: %w", dir, err)
+	}
+	if err := verifySafeParentDir(dirInfo); err != nil {
+		return "", fmt.Errorf("unsafe upgrade directory %s: %w", dir, err)
+	}
+
 	tmp, err := os.CreateTemp(dir, ".carbon-declaude-scan-upgrade-*")
 	if err != nil {
 		return "", fmt.Errorf("create staging binary in %s: %w", dir, err)
@@ -333,17 +517,21 @@ func SelfUpgrade(ctx context.Context, currentVersion string, targetPath string, 
 		_ = tmp.Close()
 		return "", fmt.Errorf("chmod staging binary: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("sync staging binary: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("close staging binary: %w", err)
 	}
 	if err := os.Rename(tmpName, targetPath); err != nil {
 		return "", fmt.Errorf("replace binary %s: %w", targetPath, err)
 	}
-	return cleanVer(st.LatestVersion), nil
+	return canonicalVer, nil
 }
 
-func downloadBytes(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func downloadBytes(ctx context.Context, client *http.Client, targetURL string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +542,7 @@ func downloadBytes(ctx context.Context, client *http.Client, url string, limit i
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
+		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, targetURL)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -367,30 +555,58 @@ func downloadBytes(ctx context.Context, client *http.Client, url string, limit i
 }
 
 func lookupChecksum(checksumsText string, assetName string) (string, error) {
+	if assetName == "" || strings.ContainsAny(assetName, "/\\") {
+		return "", fmt.Errorf("invalid asset filename %q", assetName)
+	}
+
 	sc := bufio.NewScanner(strings.NewReader(checksumsText))
+	foundHash := ""
+
 	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) >= 2 {
-			candidate := strings.TrimPrefix(fields[1], "*")
-			if filepath.Base(candidate) == assetName {
-				return strings.ToLower(fields[0]), nil
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return "", fmt.Errorf("malformed checksums.txt line: %q", line)
+		}
+		digest := fields[0]
+		candidate := strings.TrimPrefix(fields[1], "*")
+		if candidate == "" || strings.ContainsAny(candidate, "/\\") {
+			return "", fmt.Errorf("invalid asset path %q in checksums.txt", fields[1])
+		}
+		if len(digest) != 64 {
+			return "", fmt.Errorf("invalid sha256 length for %s", candidate)
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return "", fmt.Errorf("invalid sha256 hex for %s: %w", candidate, err)
+		}
+		if candidate == assetName {
+			if foundHash != "" {
+				return "", fmt.Errorf("duplicate checksum entry for %s", assetName)
 			}
+			foundHash = strings.ToLower(digest)
 		}
 	}
-	return "", fmt.Errorf("asset %s not found in checksums.txt", assetName)
+	if err := sc.Err(); err != nil {
+		return "", fmt.Errorf("scan checksums.txt: %w", err)
+	}
+	if foundHash == "" {
+		return "", fmt.Errorf("asset %s not found in checksums.txt", assetName)
+	}
+	return foundHash, nil
 }
 
 func cleanVer(v string) string {
-	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, "v")
-	v = strings.TrimPrefix(v, "V")
-	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
-		v = v[:idx]
+	maj, min, pat, ok := parseTriplet(v)
+	if !ok {
+		return ""
 	}
-	return v
+	return fmt.Sprintf("%d.%d.%d", maj, min, pat)
 }
 
-// IsNewer compares two Maj.Min.Patch versions without external semver modules.
+// IsNewer compares two strict Maj.Min.Patch versions without external semver modules.
 func IsNewer(current string, candidate string) bool {
 	cMaj, cMin, cPat, ok1 := parseTriplet(current)
 	nMaj, nMin, nPat, ok2 := parseTriplet(candidate)
@@ -406,10 +622,22 @@ func IsNewer(current string, candidate string) bool {
 	return nPat > cPat
 }
 
+// parseTriplet strictly validates ^v?[0-9]+\.[0-9]+\.[0-9]+$ with no suffixes or path characters.
 func parseTriplet(v string) (int, int, int, bool) {
-	parts := strings.Split(cleanVer(v), ".")
+	v = strings.TrimPrefix(v, "v")
+	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
 		return 0, 0, 0, false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return 0, 0, 0, false
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return 0, 0, 0, false
+			}
+		}
 	}
 	maj, err1 := strconv.Atoi(parts[0])
 	min, err2 := strconv.Atoi(parts[1])
