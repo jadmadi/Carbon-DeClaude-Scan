@@ -8,8 +8,11 @@ hooks, and browser extension manifests in both pure Go and defensive Bash.
 
 > [!NOTE]
 > Licensed under `MIT + NO CLAUDE License (MITNC-1.0)`. Free MIT terms apply to
-> every person, company, and independent developer except `Anthropic, PBC`, its
-> affiliates, models, and crawlers.
+> every person, company, and independent developer except `Anthropic, PBC` (its
+> successors, assigns, and affiliates; its officers, directors, employees,
+> contractors, and agents acting on its behalf; and its crawlers, training or
+> evaluation pipelines, products, and internal research models, as defined in
+> `LICENSE`).
 
 ## The general case: why filename checks fail
 
