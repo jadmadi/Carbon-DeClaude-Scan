@@ -96,6 +96,17 @@ path_basename() {
   printf '%s' "${p##*/}"
 }
 
+clean_path() {
+  local p="$1"
+  while [[ "${p}" == *//* ]]; do
+    p="${p//\/\///}"
+  done
+  while [[ "${#p}" -gt 1 && "${p}" == */ ]]; do
+    p="${p%/}"
+  done
+  printf '%s' "${p}"
+}
+
 safe_file_arg() {
   local p="$1"
   if [[ "${p}" == -* ]]; then
@@ -1281,31 +1292,30 @@ main() {
   parse_args "$@"
 
   if [[ "${FIXTURE_EXPLICIT}" -eq 1 ]]; then
+    FIXTURE_ROOT="$(clean_path "${FIXTURE_ROOT}")"
     local sp_fix
     sp_fix="$(safe_file_arg "${FIXTURE_ROOT}")"
     if [[ ! -d "${sp_fix}" ]]; then
       printf 'error: --fixture-root directory does not exist: %s\n' "$(scrub_term "${FIXTURE_ROOT}")" >&2
       exit 2
     fi
-    while [[ "${#FIXTURE_ROOT}" -gt 1 && "${FIXTURE_ROOT}" == */ ]]; do
-      FIXTURE_ROOT="${FIXTURE_ROOT%/}"
-    done
     FIXTURE_ROOT_REAL="$(cd -P -- "${sp_fix}" && pwd -P)"
   fi
 
   if [[ "${HOME_EXPLICIT}" -eq 1 ]]; then
+    HOME_OVERRIDE="$(clean_path "${HOME_OVERRIDE}")"
     local sp_home
     sp_home="$(safe_file_arg "${HOME_OVERRIDE}")"
     if [[ ! -d "${sp_home}" ]]; then
       printf 'error: --home directory does not exist: %s\n' "$(scrub_term "${HOME_OVERRIDE}")" >&2
       exit 2
     fi
-    while [[ "${#HOME_OVERRIDE}" -gt 1 && "${HOME_OVERRIDE}" == */ ]]; do
-      HOME_OVERRIDE="${HOME_OVERRIDE%/}"
-    done
   fi
 
-  TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/carbon-declaude-scan.XXXXXXXXXX")"
+  local tmp_base="${TMPDIR:-/tmp}"
+  tmp_base="${tmp_base%/}"
+  [[ -n "${tmp_base}" ]] || tmp_base="/tmp"
+  TMP_WORK="$(mktemp -d "${tmp_base}/carbon-declaude-scan.XXXXXXXXXX")"
   FINDINGS_TSV="${TMP_WORK}/findings.tsv"
   : > "${FINDINGS_TSV}"
 
@@ -1314,84 +1324,88 @@ main() {
   PACKAGES_INSPECTED=0
   PROCS_INSPECTED=0
 
-  local platform target_home dpkg_status proc_root home_only bin_sig_ere
+  local platform target_home fx_prefix th_prefix dpkg_status proc_root home_only bin_sig_ere
   platform="$(detect_platform)"
   home_only=0
   bin_sig_ere="$(build_binary_signature_ere)"
 
   if [[ -n "${FIXTURE_ROOT}" ]]; then
     home_only=1
-    target_home="${HOME_OVERRIDE:-${FIXTURE_ROOT}/home}"
-    dpkg_status="${FIXTURE_ROOT}/var/lib/dpkg/status"
-    proc_root="${FIXTURE_ROOT}/proc"
-    BREW_DIRS=("${FIXTURE_ROOT}/opt/homebrew/Caskroom")
+    fx_prefix="${FIXTURE_ROOT%/}"
+    target_home="$(clean_path "${HOME_OVERRIDE:-${fx_prefix}/home}")"
+    th_prefix="${target_home%/}"
+    dpkg_status="${fx_prefix}/var/lib/dpkg/status"
+    proc_root="${fx_prefix}/proc"
+    BREW_DIRS=("${fx_prefix}/opt/homebrew/Caskroom")
     PERSISTENCE_DIRS=(
-      "${FIXTURE_ROOT}/etc/apt/sources.list.d"
-      "${FIXTURE_ROOT}/etc/apt/trusted.gpg.d"
-      "${FIXTURE_ROOT}/usr/share/keyrings"
-      "${FIXTURE_ROOT}/etc/systemd/system"
-      "${FIXTURE_ROOT}/etc/xdg/autostart"
-      "${target_home}/.config/systemd/user"
-      "${target_home}/.config/autostart"
-      "${target_home}/.local/share/applications"
-      "${target_home}/Library/LaunchAgents"
+      "${fx_prefix}/etc/apt/sources.list.d"
+      "${fx_prefix}/etc/apt/trusted.gpg.d"
+      "${fx_prefix}/usr/share/keyrings"
+      "${fx_prefix}/etc/systemd/system"
+      "${fx_prefix}/etc/xdg/autostart"
+      "${th_prefix}/.config/systemd/user"
+      "${th_prefix}/.config/autostart"
+      "${th_prefix}/.local/share/applications"
+      "${th_prefix}/Library/LaunchAgents"
     )
     SHELL_FILES=(
-      "${FIXTURE_ROOT}/etc/ld.so.preload"
-      "${target_home}/.zshrc"
-      "${target_home}/.bashrc"
-      "${target_home}/.profile"
+      "${fx_prefix}/etc/ld.so.preload"
+      "${th_prefix}/.zshrc"
+      "${th_prefix}/.bashrc"
+      "${th_prefix}/.profile"
     )
     BINARY_ROOTS=(
-      "${target_home}/.local"
-      "${target_home}/.config"
-      "${target_home}/.cache"
-      "${target_home}/Applications"
-      "${FIXTURE_ROOT}/usr/local"
-      "${FIXTURE_ROOT}/opt"
-      "${FIXTURE_ROOT}/opt/homebrew/Cellar"
+      "${th_prefix}/.local"
+      "${th_prefix}/.config"
+      "${th_prefix}/.cache"
+      "${th_prefix}/Applications"
+      "${fx_prefix}/usr/local"
+      "${fx_prefix}/opt"
+      "${fx_prefix}/opt/homebrew/Cellar"
     )
     BROWSER_DIRS=(
-      "${target_home}/.config/google-chrome"
-      "${target_home}/.config/BraveSoftware/Brave-Browser"
+      "${th_prefix}/.config/google-chrome"
+      "${th_prefix}/.config/BraveSoftware/Brave-Browser"
     )
   elif [[ "${platform}" == darwin/* ]]; then
-    target_home="${HOME_OVERRIDE:-${HOME}}"
+    target_home="$(clean_path "${HOME_OVERRIDE:-${HOME}}")"
+    th_prefix="${target_home%/}"
     dpkg_status=""
     proc_root=""
     BREW_DIRS=("/opt/homebrew/Caskroom" "/usr/local/Caskroom")
     PERSISTENCE_DIRS=(
       "/Library/LaunchAgents"
       "/Library/LaunchDaemons"
-      "${target_home}/Library/LaunchAgents"
+      "${th_prefix}/Library/LaunchAgents"
     )
     SHELL_FILES=(
-      "${target_home}/.zshrc"
-      "${target_home}/.bashrc"
-      "${target_home}/.zprofile"
-      "${target_home}/.bash_profile"
-      "${target_home}/.profile"
+      "${th_prefix}/.zshrc"
+      "${th_prefix}/.bashrc"
+      "${th_prefix}/.zprofile"
+      "${th_prefix}/.bash_profile"
+      "${th_prefix}/.profile"
     )
     BINARY_ROOTS=(
       "/Applications/Claude.app"
-      "${target_home}/Applications"
-      "${target_home}/.local"
-      "${target_home}/.config"
-      "${target_home}/.cache"
-      "${target_home}/Library/Application Support/Claude"
+      "${th_prefix}/Applications"
+      "${th_prefix}/.local"
+      "${th_prefix}/.config"
+      "${th_prefix}/.cache"
+      "${th_prefix}/Library/Application Support/Claude"
       "/usr/local/bin"
       "/usr/local/Cellar"
       "/opt/homebrew/bin"
       "/opt/homebrew/Cellar"
     )
     BROWSER_DIRS=(
-      "${target_home}/Library/Application Support/Google/Chrome"
-      "${target_home}/Library/Application Support/BraveSoftware/Brave-Browser"
-      "${target_home}/Library/Application Support/Vivaldi"
-      "${target_home}/Library/Application Support/Microsoft Edge"
+      "${th_prefix}/Library/Application Support/Google/Chrome"
+      "${th_prefix}/Library/Application Support/BraveSoftware/Brave-Browser"
+      "${th_prefix}/Library/Application Support/Vivaldi"
+      "${th_prefix}/Library/Application Support/Microsoft Edge"
     )
   else
-    target_home="${HOME_OVERRIDE:-${HOME}}"
+    target_home="$(clean_path "${HOME_OVERRIDE:-${HOME}}")"
+    th_prefix="${target_home%/}"
     dpkg_status="/var/lib/dpkg/status"
     proc_root="/proc"
     BREW_DIRS=("/home/linuxbrew/.linuxbrew/Caskroom")
@@ -1408,37 +1422,37 @@ main() {
       "/etc/xdg/autostart"
       "/etc/udev/rules.d"
       "/etc/NetworkManager/dispatcher.d"
-      "${target_home}/.config/systemd/user"
-      "${target_home}/.config/autostart"
-      "${target_home}/.local/share/applications"
+      "${th_prefix}/.config/systemd/user"
+      "${th_prefix}/.config/autostart"
+      "${th_prefix}/.local/share/applications"
     )
     SHELL_FILES=(
       "/etc/ld.so.preload"
       "/etc/apt/sources.list"
-      "${target_home}/.zshrc"
-      "${target_home}/.bashrc"
-      "${target_home}/.profile"
-      "${target_home}/.bash_profile"
-      "${target_home}/.zshenv"
+      "${th_prefix}/.zshrc"
+      "${th_prefix}/.bashrc"
+      "${th_prefix}/.profile"
+      "${th_prefix}/.bash_profile"
+      "${th_prefix}/.zshenv"
     )
     BINARY_ROOTS=(
-      "${target_home}/.local"
-      "${target_home}/.config"
-      "${target_home}/.cache"
-      "${target_home}/Applications"
-      "${target_home}/bin"
+      "${th_prefix}/.local"
+      "${th_prefix}/.config"
+      "${th_prefix}/.cache"
+      "${th_prefix}/Applications"
+      "${th_prefix}/bin"
       "/usr/local"
       "/opt"
       "/tmp"
       "/var/tmp"
     )
     BROWSER_DIRS=(
-      "${target_home}/.config/google-chrome"
-      "${target_home}/.config/google-chrome-unstable"
-      "${target_home}/.config/chromium"
-      "${target_home}/.config/BraveSoftware/Brave-Browser"
-      "${target_home}/.config/vivaldi"
-      "${target_home}/.config/microsoft-edge"
+      "${th_prefix}/.config/google-chrome"
+      "${th_prefix}/.config/google-chrome-unstable"
+      "${th_prefix}/.config/chromium"
+      "${th_prefix}/.config/BraveSoftware/Brave-Browser"
+      "${th_prefix}/.config/vivaldi"
+      "${th_prefix}/.config/microsoft-edge"
     )
   fi
 

@@ -7,7 +7,10 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCAN_SH="${SCRIPT_DIR}/carbon-declaude-scan.sh"
 
-TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/carbon-declaude-btest.XXXXXXXXXX")"
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+[[ -n "${TMP_BASE}" ]] || TMP_BASE="/tmp"
+TMP_ROOT="$(mktemp -d "${TMP_BASE}/carbon-declaude-btest.XXXXXXXXXX")"
 # shellcheck disable=SC2317,SC2329
 cleanup() {
   if [[ -n "${TMP_ROOT:-}" && ! -L "${TMP_ROOT}" && -d "${TMP_ROOT}" ]]; then
@@ -464,6 +467,22 @@ EOF
       "${TMP_ROOT}/go_dirty.json" \
       "${TMP_ROOT}/bash_awk.json" \
       "${TMP_ROOT}/bash_ctrl.json"
+
+    # Also assert double-slash + trailing-slash --fixture-root (macOS TMPDIR=/var/folders/.../T/ case) matches 1-for-1.
+    ln -snf "${SCAN_SH}" "${DIRTY_DIR}/proc/888888/exe"
+    set +e
+    BASH_SLASH_JSON="$(bash "${SCAN_SH}" --fixture-root "${TMP_ROOT}//dirty/" --json)"
+    set -e
+    ln -snf "${GO_SCAN_BIN}" "${DIRTY_DIR}/proc/888888/exe"
+    set +e
+    GO_SLASH_JSON="$("${GO_SCAN_BIN}" --fixture-root "${TMP_ROOT}//dirty/" --offline --json)"
+    set -e
+    printf '%s\n' "${BASH_SLASH_JSON}" > "${TMP_ROOT}/bash_slash.json"
+    printf '%s\n' "${GO_SLASH_JSON}" > "${TMP_ROOT}/go_slash.json"
+    GOCACHE="${TMP_ROOT}/gocache" GOTMPDIR="${TMP_ROOT}" \
+      go run "${TMP_ROOT}/paritycheck/main.go" \
+      "${TMP_ROOT}/bash_slash.json" \
+      "${TMP_ROOT}/go_slash.json"
   fi
   printf 'PASS: Go and Bash editions produced 100%% identical full JSON findings on hermetic fixture.\n'
 fi

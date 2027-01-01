@@ -6,7 +6,10 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
-WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/carbon-declaude-repro.XXXXXXXXXX")"
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+[[ -n "${TMP_BASE}" ]] || TMP_BASE="/tmp"
+WORK_TMP="$(mktemp -d "${TMP_BASE}/carbon-declaude-repro.XXXXXXXXXX")"
 # shellcheck disable=SC2317,SC2329
 cleanup() {
   if [[ -n "${WORK_TMP:-}" && ! -L "${WORK_TMP}" && -d "${WORK_TMP}" ]]; then
