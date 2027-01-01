@@ -16,14 +16,14 @@ FIXTURE_ROOT=""
 
 TMP_WORK=""
 
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   if [[ -n "${TMP_WORK}" && -d "${TMP_WORK}" ]]; then
     rm -rf "${TMP_WORK}"
   fi
 }
 
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 on_err() {
   local exit_code=$?
   local line_no="${1:-unknown}"

@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
 WORK_TMP="$(mktemp -d)"
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   rm -rf "${WORK_TMP}"
 }

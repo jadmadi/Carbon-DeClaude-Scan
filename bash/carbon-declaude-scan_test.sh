@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCAN_SH="${SCRIPT_DIR}/carbon-declaude-scan.sh"
 
 TMP_ROOT="$(mktemp -d)"
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   chmod -R u+rwx "${TMP_ROOT}" 2>/dev/null || true
   rm -rf "${TMP_ROOT}"
